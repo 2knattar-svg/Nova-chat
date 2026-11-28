@@ -446,7 +446,12 @@ function loadUsers() {
     $("users").textContent = error.message;
   });
 }
-
+  
+$("openProfile").onclick = () => {
+  $("profileName").value = "";
+  $("profileAbout").value = "";
+  show("profile");
+};
 $("photoFile").onchange = async event => {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
