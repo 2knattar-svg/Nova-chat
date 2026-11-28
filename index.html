@@ -447,11 +447,30 @@ function loadUsers() {
   });
 }
   
-$("openProfile").onclick = () => {
-  $("profileName").value = "";
-  $("profileAbout").value = "";
-  show("profile");
+
+$("openProfile").onclick = async () => {
+  try {
+    const data = await getMyProfile();
+
+    $("profileName").value =
+      data.name || currentUser.displayName || "";
+
+    $("profileAbout").value = data.about || "";
+
+    chosenPhotoData = "";
+
+    setAvatar($("profilePreview"), data.photoURL || "");
+
+    $("photoFile").value = "";
+    $("profileStatus").textContent = "";
+
+    show("profile");
+
+  } catch (error) {
+    alert("Profile error: " + error.message);
+  }
 };
+
 $("photoFile").onchange = async event => {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
