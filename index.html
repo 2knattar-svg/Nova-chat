@@ -101,7 +101,8 @@ button:active {
 }
 
 #messages {
-  height: 48vh;
+  width: 100%;
+  height: 58vh;
   overflow-y: auto;
   background: #0c090b;
   padding: 12px;
@@ -175,8 +176,6 @@ label.small {
   margin-top: 10px;
 }
 
-/* Search box */
-
 #searchUsers {
   background: #101B30;
   color: white;
@@ -211,13 +210,10 @@ label.small {
     <h2>Welcome to NOVA CHAT</h2>
 
     <input id="name" placeholder="Your name (for signup)">
-
     <input id="email" type="email" placeholder="Email address">
-
     <input id="password" type="password" placeholder="Password">
 
     <button id="signup">Create Account</button>
-
     <button id="login" class="secondary">Login</button>
 
     <p id="authStatus" class="small"></p>
@@ -230,7 +226,6 @@ label.small {
 <section id="home" class="hidden">
 
   <div class="card">
-
     <div class="profile-row">
 
       <img id="homePhoto" class="avatar" alt="Profile photo">
@@ -243,7 +238,6 @@ label.small {
     </div>
 
     <div class="profile-actions">
-
       <button id="openProfile" class="secondary">
         My Profile
       </button>
@@ -251,9 +245,7 @@ label.small {
       <button id="logout" class="secondary">
         Logout
       </button>
-
     </div>
-
   </div>
 
   <h3>People on NOVA CHAT</h3>
@@ -307,12 +299,15 @@ label.small {
     </div>
 
     <label class="small" for="profileName">Name</label>
-
     <input id="profileName" maxlength="40" placeholder="Your name">
 
     <label class="small" for="profileAbout">About / Bio</label>
 
-    <textarea id="profileAbout" maxlength="150" placeholder="Write a short about you (max 150 characters)"></textarea>
+    <textarea
+      id="profileAbout"
+      maxlength="150"
+      placeholder="Write a short about you (max 150 characters)"
+    ></textarea>
 
     <button id="saveProfile">Save Profile</button>
 
@@ -327,7 +322,7 @@ label.small {
 
 <section id="chat" class="hidden">
 
-  <div class="card">
+  <div class="card" style="padding:10px;">
 
     <button id="back" class="secondary">
       ← Back
@@ -337,9 +332,48 @@ label.small {
 
     <div id="messages"></div>
 
-    <input id="messageInput" placeholder="Type a message...">
+    <div style="display:flex;align-items:center;gap:7px;margin-top:8px;">
 
-    <button id="send">Send Message</button>
+      <input
+        id="messageInput"
+        placeholder="Type a message..."
+        style="flex:1;min-width:0;margin:0;"
+      >
+
+      <button
+        id="choosePhoto"
+        class="secondary"
+        style="width:48px;height:48px;margin:0;padding:0;font-size:22px;"
+        title="Choose Photo"
+      >📷</button>
+
+      <button
+        id="send"
+        style="width:55px;height:48px;margin:0;padding:0;"
+      >➤</button>
+
+    </div>
+
+    <input
+      id="photoInput"
+      type="file"
+      accept="image/*"
+      class="hidden"
+    >
+
+    <div id="photoPreviewBox" class="hidden card">
+
+      <img
+        id="photoPreview"
+        style="width:100%;max-height:220px;object-fit:contain;"
+        alt="Photo preview"
+      >
+
+      <button id="cancelPhoto" class="secondary">
+        Cancel Photo
+      </button>
+
+    </div>
 
     <p id="chatStatus" class="small"></p>
 
@@ -352,7 +386,12 @@ label.small {
 
 <script type="module">
 
-import { initializeApp } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+/* FIREBASE IMPORTS */
+
+import {
+  initializeApp
+} from "https://www.gstatic.com/firebasejs/12.6.0/firebase-app.js";
+
 
 import {
   getDatabase,
@@ -360,8 +399,13 @@ import {
   set,
   onValue,
   onDisconnect,
+  push,
+  onChildAdded,
+  remove,
+  get,
   serverTimestamp as rtdbServerTimestamp
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-database.js";
+
 
 import {
   getAuth,
@@ -371,6 +415,7 @@ import {
   updateProfile,
   signOut
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-auth.js";
+
 
 import {
   getFirestore,
@@ -399,6 +444,7 @@ const firebaseConfig = {
   measurementId: "G-77CMF0TPJL"
 };
 
+
 const app = initializeApp(firebaseConfig);
 
 const auth = getAuth(app);
@@ -410,7 +456,9 @@ const rtdb = getDatabase(
   "https://nova-chat-63b80-default-rtdb.asia-southeast1.firebasedatabase.app"
 );
 
+
 const $ = id => document.getElementById(id);
+
 
 let currentUser = null;
 let selectedUser = null;
@@ -422,6 +470,29 @@ let stopPresence = null;
 let chosenPhotoData = "";
 
 let statusStops = [];
+
+
+/* PHOTO GALLERY STATE */
+
+let selectedChatPhoto = null;
+let photoPreviewURL = null;
+
+
+/* WEBRTC PHOTO CONNECTION STATE */
+
+let photoPeerConnection = null;
+let photoDataChannel = null;
+let incomingPhotoURL = null;
+let photoTransferTimer = null;
+
+
+const photoConfiguration = {
+  iceServers: [
+    {
+      urls: "stun:stun.l.google.com:19302"
+    }
+  ]
+};
 
 
 /* PRESENCE */
@@ -680,8 +751,6 @@ function loadUsers() {
         const searchText = $("searchUsers").value
           .trim()
           .toLowerCase();
-
-        /* Stop previous status listeners */
 
         statusStops.forEach(stop => stop());
 
@@ -1077,6 +1146,75 @@ async function openChat(uid, name) {
   );
 
 }
+
+
+/* PHOTO GALLERY */
+
+$("choosePhoto").onclick = () => {
+  $("photoInput").click();
+};
+
+
+/* PHOTO PREVIEW */
+
+$("photoInput").onchange = event => {
+
+  const file = event.target.files[0];
+
+  if (!file) return;
+
+  if (!file.type.startsWith("image/")) {
+
+    $("chatStatus").textContent = "Choose an image file.";
+
+    $("photoInput").value = "";
+
+    return;
+
+  }
+
+  if (file.size > 5 * 1024 * 1024) {
+
+    $("chatStatus").textContent =
+      "Choose a photo smaller than 5 MB.";
+
+    $("photoInput").value = "";
+
+    return;
+
+  }
+
+  selectedChatPhoto = file;
+
+  if (photoPreviewURL) {
+    URL.revokeObjectURL(photoPreviewURL);
+  }
+
+  photoPreviewURL = URL.createObjectURL(file);
+
+  $("photoPreview").src = photoPreviewURL;
+
+  $("photoPreviewBox").classList.remove("hidden");
+
+  $("chatStatus").textContent = "Photo ready to preview.";
+
+};
+
+
+/* CANCEL PHOTO */
+
+$("cancelPhoto").onclick = () => {
+
+  selectedChatPhoto = null;
+
+  $("photoInput").value = "";
+
+  $("photoPreview").removeAttribute("src");
+
+  $("photoPreviewBox").classList.add("hidden");
+
+  $("chatStatus").textContent = "";
+};
 
 
 /* SEND MESSAGE */
