@@ -194,6 +194,32 @@ label.small {
 #searchUsers::placeholder {
   color: #91A8CA;
 }
+
+/* NOVA PREMIUM THEME */
+:root{--bg:#100D12;--panel:#19131B;--panel2:#241923;--rose:#C46A83;--rose-light:#E7B4C3;--border:#59404A;--muted:#C7AAB7;--text:#F5EAF0}
+body{background:radial-gradient(ellipse at top,#261722 0%,#100D12 58%,#0D0A0F 100%);color:var(--text)}
+header{background:linear-gradient(120deg,#1A111B,#321C2B,#1A111B);color:#F0C4D1;text-shadow:0 0 12px #B85C7A55;border-bottom:1px solid #815066;letter-spacing:2px}
+input,textarea{background:#211923;color:var(--text);border:1px solid #59404A}
+input::placeholder,textarea::placeholder{color:#B99EAA}
+button{background:linear-gradient(135deg,#A94F6C,#7D354F);border:1px solid #C47B94;color:#fff8fb;box-shadow:0 5px 18px #6D2D4833;transition:transform .15s,filter .15s}
+button:active{background:#9D4B67;transform:scale(.98);box-shadow:0 0 14px #C46A8355}
+.secondary{background:linear-gradient(135deg,#30212D,#241923);border:1px solid #765064;color:#E6B8C7;box-shadow:none}
+.card{background:linear-gradient(145deg,#211923,#171219);border:1px solid #59404A;border-radius:17px;box-shadow:0 10px 28px #0005,inset 0 1px #ffffff08}
+#messages{background:linear-gradient(180deg,#120E15,#18111A);border:1px solid #59404A;border-radius:16px}
+.msg{background:#30212D;border:1px solid #654456;border-radius:15px 15px 15px 5px;color:#F7EAF0}
+.mine{background:linear-gradient(135deg,#87425D,#633047);border-color:#B86C87;border-radius:15px 15px 5px 15px;box-shadow:0 5px 16px #0003}
+.small{color:var(--muted)}
+.avatar{border:2px solid #B56C86;background:#342332}
+#searchUsers{background:#211923;border:1px solid #765064;color:#fff}
+#searchUsers:focus{border-color:#D79AAF;box-shadow:0 0 12px #C46A8340}
+.user{border-radius:16px}
+#photoPreviewBox{border-color:#765064}
+.msg-actions{display:flex;gap:6px;margin-top:7px}
+.msg-actions button{width:auto;padding:5px 9px;margin:0;font-size:11px}
+.msg-meta{font-size:11px;color:#D9B9C6;margin-top:5px;text-align:right}
+.reply-banner{padding:8px 10px;margin:8px 0;border-left:3px solid #C46A83;background:#2B1D29;border-radius:8px;font-size:12px;color:#E8C9D4}
+#typingStatus{min-height:18px}
+
 </style>
 </head>
 
@@ -331,6 +357,8 @@ label.small {
     <h3 id="chatName">Chat</h3>
 
     <div id="messages"></div>
+    <div id="typingStatus" class="small"></div>
+    <div id="replyBanner" class="reply-banner hidden"></div>
 
     <div style="display:flex;align-items:center;gap:7px;margin-top:8px;">
 
@@ -428,7 +456,8 @@ import {
   query,
   orderBy,
   serverTimestamp,
-  updateDoc
+  updateDoc,
+  deleteDoc
 } from "https://www.gstatic.com/firebasejs/12.6.0/firebase-firestore.js";
 
 
@@ -484,6 +513,12 @@ let photoPeerConnection = null;
 let photoDataChannel = null;
 let incomingPhotoURL = null;
 let photoTransferTimer = null;
+let typingListenerStop = null;
+let activeTypingTimeout = null;
+let replyTarget = null;
+let activePhotoSignals = [];
+let photoInboxStop = null;
+let photoTransferBusy = false;
 
 
 const photoConfiguration = {
@@ -692,6 +727,9 @@ onAuthStateChanged(auth, async user => {
     if (stopUsers) stopUsers();
 
     if (stopMessages) stopMessages();
+    if (typingListenerStop) typingListenerStop();
+    if (photoInboxStop) photoInboxStop();
+    if (photoPeerConnection) photoPeerConnection.close();
 
     statusStops.forEach(stop => stop());
 
@@ -1060,199 +1098,189 @@ $("saveProfile").onclick = async () => {
 
 
 /* OPEN CHAT */
-
-async function openChat(uid, name) {
-
-  selectedUser = {
-    uid,
-    name
-  };
-
-  $("chatName").textContent = name || "NOVA user";
-
-  $("messages").innerHTML = "";
-
-  $("chatStatus").textContent = "";
-
-  show("chat");
-
-  const chatId = [
-    currentUser.uid,
-    uid
-  ].sort().join("_");
-
-  const messagesRef = collection(
-    db,
-    "chats",
-    chatId,
-    "messages"
-  );
-
-  const q = query(
-    messagesRef,
-    orderBy("createdAt")
-  );
-
-  if (stopMessages) stopMessages();
-
-  stopMessages = onSnapshot(
-    q,
-
-    snapshot => {
-
-      $("messages").innerHTML = "";
-
-      snapshot.forEach(item => {
-
-        const data = item.data();
-
-        const bubble = document.createElement("div");
-
-        bubble.className =
-          "msg" +
-          (data.senderId === currentUser.uid ? " mine" : "");
-
-
-        const sender = document.createElement("b");
-
-        sender.textContent =
-          data.senderId === currentUser.uid
-            ? "You"
-            : (name || "NOVA user");
-
-
-        const content = document.createElement("div");
-
-        content.textContent = data.text || "";
-
-
-        bubble.append(sender, content);
-
-        $("messages").append(bubble);
-
-      });
-
-      $("messages").scrollTop =
-        $("messages").scrollHeight;
-
-    },
-
-    error => {
-
-      $("chatStatus").textContent = error.message;
-
-    }
-
-  );
-
+async function openChat(uid,name){
+ selectedUser={uid,name}; $("chatName").textContent=name||"NOVA user";
+ $("messages").innerHTML=""; $("chatStatus").textContent=""; $("typingStatus").textContent="";
+ replyTarget=null; $("replyBanner").classList.add("hidden"); show("chat");
+ const chatId=[currentUser.uid,uid].sort().join("_");
+ const messagesRef=collection(db,"chats",chatId,"messages");
+ const q=query(messagesRef,orderBy("createdAt"));
+ if(stopMessages) stopMessages();
+ stopMessages=onSnapshot(q,snapshot=>{
+  $("messages").innerHTML="";
+  snapshot.forEach(item=>{
+   const data=item.data(), mine=data.senderId===currentUser.uid;
+   const bubble=document.createElement("div"); bubble.className="msg"+(mine?" mine":"");
+   if(data.deleted){const gone=document.createElement("i");gone.textContent="This message was deleted";bubble.append(gone);}
+   else{
+    const sender=document.createElement("b");sender.textContent=mine?"You":(name||"NOVA user");
+    if(data.replyText){const quote=document.createElement("div");quote.className="reply-banner";quote.textContent="Reply: "+data.replyText;bubble.append(quote);}
+    const content=document.createElement("div");content.textContent=data.text||"";bubble.append(sender,content);
+   }
+   const meta=document.createElement("div");meta.className="msg-meta";
+   meta.textContent=mine?(data.seenAt?"Seen":data.deliveredAt?"Delivered":"Sent"):(data.createdAt?"Received":"Sending…");
+   bubble.append(meta);
+   const actions=document.createElement("div");actions.className="msg-actions";
+   if(!data.deleted){
+    const replyBtn=document.createElement("button");replyBtn.className="secondary";replyBtn.textContent="Reply";
+    replyBtn.onclick=()=>{replyTarget={id:item.id,text:(data.text||"Message").slice(0,120)};$("replyBanner").textContent="Replying to: "+replyTarget.text+" · tap here to cancel";$("replyBanner").classList.remove("hidden");};
+    actions.append(replyBtn);
+   }
+   if(mine&&!data.deleted){
+    const delBtn=document.createElement("button");delBtn.className="secondary";delBtn.textContent="Delete";
+    delBtn.onclick=async()=>{if(!confirm("Delete this message?"))return;try{await deleteDoc(doc(db,"chats",chatId,"messages",item.id));}catch(e){$("chatStatus").textContent="Delete failed: "+e.message;}};
+    actions.append(delBtn);
+   }
+   if(actions.childElementCount)bubble.append(actions);
+   $("messages").append(bubble);
+   if(!mine&&(!data.deliveredAt||!data.seenAt)){
+    updateDoc(doc(db,"chats",chatId,"messages",item.id),{deliveredAt:serverTimestamp(),seenAt:serverTimestamp()}).catch(e=>console.warn("Read status:",e));
+   }
+  });
+  $("messages").scrollTop=$("messages").scrollHeight;
+ },error=>$("chatStatus").textContent=error.message);
+ const typingRef=ref(rtdb,"typing/"+currentUser.uid+"/"+uid);
+ if(typingListenerStop)typingListenerStop();
+ typingListenerStop=onValue(typingRef,snap=>{$("typingStatus").textContent=snap.val()===true?(name+" is typing…"):"";});
+ if(photoInboxStop)photoInboxStop();
+ photoInboxStop=onChildAdded(ref(rtdb,"photoInbox/"+currentUser.uid+"/"+uid),snap=>{
+  const sig=snap.val();
+  if(sig&&sig.offer&&sig.senderUid===uid)receivePhotoOffer(uid,snap.key,sig).catch(e=>{$("chatStatus").textContent="Photo receive error: "+e.message;});
+ });
 }
 
-
-/* PHOTO GALLERY */
-
-$("choosePhoto").onclick = () => {
-  $("photoInput").click();
+/* PHOTO PICKER AND WEBRTC TRANSFER */
+$("choosePhoto").onclick=()=>$("photoInput").click();
+$("photoInput").onchange=event=>{
+ const file=event.target.files&&event.target.files[0];if(!file)return;
+ if(!file.type.startsWith("image/")){$("chatStatus").textContent="Choose an image file.";$("photoInput").value="";return;}
+ if(file.size>5*1024*1024){$("chatStatus").textContent="Choose a photo smaller than 5 MB.";$("photoInput").value="";return;}
+ selectedChatPhoto=file;if(photoPreviewURL)URL.revokeObjectURL(photoPreviewURL);
+ photoPreviewURL=URL.createObjectURL(file);$("photoPreview").src=photoPreviewURL;
+ $("photoPreviewBox").classList.remove("hidden");$("chatStatus").textContent="Photo ready. Tap Send to transfer.";
 };
-
-
-/* PHOTO PREVIEW */
-
-$("photoInput").onchange = event => {
-
-  const file = event.target.files[0];
-
-  if (!file) return;
-
-  if (!file.type.startsWith("image/")) {
-
-    $("chatStatus").textContent = "Choose an image file.";
-
-    $("photoInput").value = "";
-
-    return;
-
-  }
-
-  if (file.size > 5 * 1024 * 1024) {
-
-    $("chatStatus").textContent =
-      "Choose a photo smaller than 5 MB.";
-
-    $("photoInput").value = "";
-
-    return;
-
-  }
-
-  selectedChatPhoto = file;
-
-  if (photoPreviewURL) {
-    URL.revokeObjectURL(photoPreviewURL);
-  }
-
-  photoPreviewURL = URL.createObjectURL(file);
-
-  $("photoPreview").src = photoPreviewURL;
-
-  $("photoPreviewBox").classList.remove("hidden");
-
-  $("chatStatus").textContent = "Photo ready to preview.";
-
+$("cancelPhoto").onclick=()=>{
+ selectedChatPhoto=null;$("photoInput").value="";$("photoPreview").removeAttribute("src");
+ $("photoPreviewBox").classList.add("hidden");if(photoPreviewURL)URL.revokeObjectURL(photoPreviewURL);
+ photoPreviewURL=null;$("chatStatus").textContent="";
 };
+function makePhotoPeerConnection(){
+ const pc=new RTCPeerConnection(photoConfiguration);
+ pc.oniceconnectionstatechange=()=>{if(["failed","disconnected"].includes(pc.iceConnectionState))$("chatStatus").textContent="Photo connection interrupted. Keep both users online and retry.";};
+ return pc;
+}
+function listenForCandidates(path,pc){
+ const stop=onChildAdded(ref(rtdb,path),async snap=>{const c=snap.val();if(c){try{await pc.addIceCandidate(new RTCIceCandidate(c));}catch(e){console.warn("ICE candidate:",e);}}});
+ activePhotoSignals.push(stop);
+}
+function waitForChannelOpen(channel,ms=30000){
+ if(channel.readyState==="open")return Promise.resolve();
+ return new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>reject(new Error("Connection timed out. Both users must be online. Network may require TURN support.")),ms);
+  channel.onopen=()=>{clearTimeout(timer);resolve();};
+  channel.onerror=()=>{clearTimeout(timer);reject(new Error("Photo data channel failed."));};
+ });
+}
+async function sendPhotoOverWebRTC(file){
+ if(!selectedUser||!currentUser)throw new Error("Open a chat first.");
+ if(photoTransferBusy)throw new Error("A photo transfer is already running.");
+ photoTransferBusy=true;
+ const receiverUid=selectedUser.uid;
+ const transferId=push(ref(rtdb,"photoTransfers")).key;
+ const base="photoInbox/"+receiverUid+"/"+currentUser.uid+"/"+transferId;
+ const pc=makePhotoPeerConnection();photoPeerConnection=pc;
+ const channel=pc.createDataChannel("nova-photo");photoDataChannel=channel;channel.binaryType="arraybuffer";
+ let signalReady=false;const queuedCallerCandidates=[];
+ pc.onicecandidate=e=>{
+  if(!e.candidate)return;
+  const candidate=e.candidate.toJSON();
+  if(signalReady)push(ref(rtdb,base+"/callerCandidates"),candidate);
+  else queuedCallerCandidates.push(candidate);
+ };
+ listenForCandidates(base+"/calleeCandidates",pc);
+ const sendPayload=async()=>{
+  try{
+   channel.send(JSON.stringify({type:"meta",name:file.name,mime:file.type||"image/jpeg",size:file.size}));
+   const buf=await file.arrayBuffer(),chunk=16*1024;
+   for(let i=0;i<buf.byteLength;i+=chunk){
+    while(channel.bufferedAmount>256*1024)await new Promise(resolve=>{channel.bufferedAmountLowThreshold=64*1024;channel.onbufferedamountlow=resolve;});
+    if(channel.readyState!=="open")throw new Error("Connection closed during transfer.");
+    channel.send(buf.slice(i,Math.min(i+chunk,buf.byteLength)));
+   }
+   channel.send(JSON.stringify({type:"complete"}));
+   $("chatStatus").textContent="Photo sent to "+(selectedUser?.name||"receiver")+".";
+   setTimeout(()=>remove(ref(rtdb,base)).catch(()=>{}),5000);
+  }catch(e){$("chatStatus").textContent="Photo transfer failed: "+e.message;}
+ };
+ channel.onopen=sendPayload;
+ const offer=await pc.createOffer();await pc.setLocalDescription(offer);
+ await set(ref(rtdb,base),{senderUid:currentUser.uid,receiverUid,createdAt:Date.now(),offer:{type:offer.type,sdp:offer.sdp}});
+ signalReady=true;
+ for(const candidate of queuedCallerCandidates)push(ref(rtdb,base+"/callerCandidates"),candidate);
+ const stopAnswer=onValue(ref(rtdb,base+"/answer"),async snap=>{
+  const answer=snap.val();if(answer&&!pc.currentRemoteDescription){try{await pc.setRemoteDescription(new RTCSessionDescription(answer));}catch(e){console.warn(e);}}
+ });
+ activePhotoSignals.push(stopAnswer);
+ $("chatStatus").textContent="Calling receiver… Keep both users online.";
+ await waitForChannelOpen(channel);
+}
+async function receivePhotoOffer(senderUid,transferId,signal){
+ const base="photoInbox/"+currentUser.uid+"/"+senderUid+"/"+transferId;
+ const pc=makePhotoPeerConnection();photoPeerConnection=pc;
+ let meta=null;const chunks=[];let finished=false;
+ pc.ondatachannel=event=>{
+  const channel=event.channel;photoDataChannel=channel;channel.binaryType="arraybuffer";
+  channel.onmessage=e=>{
+   if(typeof e.data==="string"){
+    let packet;try{packet=JSON.parse(e.data);}catch{return;}
+    if(packet.type==="meta"){meta=packet;$("chatStatus").textContent="Receiving photo…";}
+    if(packet.type==="complete"&&!finished){
+     finished=true;const blob=new Blob(chunks,{type:meta?.mime||"image/jpeg"});const url=URL.createObjectURL(blob);
+     const wrap=document.createElement("div");wrap.className="msg";const title=document.createElement("b");title.textContent="Photo from "+(selectedUser?.name||"user");
+     const img=document.createElement("img");img.src=url;img.alt="Received photo";img.style.cssText="display:block;max-width:100%;max-height:300px;border-radius:12px;margin-top:8px;";
+     wrap.append(title,img);$("messages").append(wrap);$("messages").scrollTop=$("messages").scrollHeight;
+     $("chatStatus").textContent="Photo received. It is available in this chat session only.";
+     setTimeout(()=>remove(ref(rtdb,base)).catch(()=>{}),5000);
+    }
+   }else if(e.data instanceof ArrayBuffer||e.data instanceof Blob)chunks.push(e.data);
+  };
+ };
+ pc.onicecandidate=e=>{if(e.candidate)push(ref(rtdb,base+"/calleeCandidates"),e.candidate.toJSON());};
+ listenForCandidates(base+"/callerCandidates",pc);
+ await pc.setRemoteDescription(new RTCSessionDescription(signal.offer));
+ const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+ await set(ref(rtdb,base+"/answer"),{type:answer.type,sdp:answer.sdp});
+ $("chatStatus").textContent="Connecting to incoming photo…";
+}
 
-
-/* CANCEL PHOTO */
-
-$("cancelPhoto").onclick = () => {
-
-  selectedChatPhoto = null;
-
-  $("photoInput").value = "";
-
-  $("photoPreview").removeAttribute("src");
-
-  $("photoPreviewBox").classList.add("hidden");
-
-  $("chatStatus").textContent = "";
+/* SEND TEXT OR PHOTO */
+$("send").onclick=async()=>{
+ if(selectedChatPhoto){
+  const file=selectedChatPhoto;$("send").disabled=true;
+  try{
+   await sendPhotoOverWebRTC(file);
+   selectedChatPhoto=null;$("photoInput").value="";$("photoPreview").removeAttribute("src");
+   $("photoPreviewBox").classList.add("hidden");if(photoPreviewURL)URL.revokeObjectURL(photoPreviewURL);photoPreviewURL=null;
+  }catch(e){$("chatStatus").textContent=e.message;}
+  finally{$("send").disabled=false;photoTransferBusy=false;}
+  return;
+ }
+ const text=$("messageInput").value.trim();if(!text||!selectedUser||!currentUser)return;
+ const chatId=[currentUser.uid,selectedUser.uid].sort().join("_");
+ try{
+  const msg={text,senderId:currentUser.uid,receiverId:selectedUser.uid,createdAt:serverTimestamp(),deliveredAt:null,seenAt:null};
+  if(replyTarget){msg.replyTo=replyTarget.id;msg.replyText=replyTarget.text;}
+  await addDoc(collection(db,"chats",chatId,"messages"),msg);
+  $("messageInput").value="";replyTarget=null;$("replyBanner").classList.add("hidden");$("chatStatus").textContent="";
+  await set(ref(rtdb,"typing/"+selectedUser.uid+"/"+currentUser.uid),false);
+ }catch(e){$("chatStatus").textContent=e.message;}
 };
-
-
-/* SEND MESSAGE */
-
-$("send").onclick = async () => {
-
-  const text = $("messageInput").value.trim();
-
-  if (!text || !selectedUser) return;
-
-  const chatId = [
-    currentUser.uid,
-    selectedUser.uid
-  ].sort().join("_");
-
-  try {
-
-    await addDoc(
-      collection(db, "chats", chatId, "messages"),
-      {
-        text,
-        senderId: currentUser.uid,
-        createdAt: serverTimestamp()
-      }
-    );
-
-    $("messageInput").value = "";
-
-    $("chatStatus").textContent = "";
-
-  } catch (error) {
-
-    $("chatStatus").textContent = error.message;
-
-  }
-
-};
-
+$("replyBanner").onclick=()=>{replyTarget=null;$("replyBanner").classList.add("hidden");};
+$("messageInput").addEventListener("input",async()=>{
+ if(!selectedUser||!currentUser)return;const id=[currentUser.uid,selectedUser.uid].sort().join("_");
+ await set(ref(rtdb,"typing/"+selectedUser.uid+"/"+currentUser.uid),$("messageInput").value.length>0);
+ clearTimeout(activeTypingTimeout);activeTypingTimeout=setTimeout(()=>set(ref(rtdb,"typing/"+selectedUser.uid+"/"+currentUser.uid),false),1800);
+});
 
 /* ENTER TO SEND */
 
@@ -1270,11 +1298,21 @@ $("messageInput").addEventListener("keydown", event => {
 $("back").onclick = () => {
 
   if (stopMessages) stopMessages();
-
+  if (typingListenerStop) typingListenerStop();
+  if (photoInboxStop) photoInboxStop();
+  activePhotoSignals.forEach(stop => { try { stop(); } catch(e) {} });
+  activePhotoSignals = [];
+  if (photoPeerConnection) photoPeerConnection.close();
+  photoPeerConnection = null;
+  photoDataChannel = null;
+  if (selectedUser && currentUser) {
+    const id = [currentUser.uid, selectedUser.uid].sort().join("_");
+    set(ref(rtdb, "typing/" + selectedUser.uid + "/" + currentUser.uid), false);
+  }
   stopMessages = null;
-
+  typingListenerStop = null;
+  photoInboxStop = null;
   selectedUser = null;
-
   show("home");
 
 };
@@ -1331,3 +1369,5 @@ $("logout").onclick = async () => {
 
 </body>
 </html>
+
+    
